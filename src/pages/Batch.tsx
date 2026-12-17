@@ -5,12 +5,15 @@ import {
   Copy,
   Download,
   HelpCircle,
+  List,
+  MailSearch,
   Search,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import ResultCard from "../components/ResultCard";
 import { ApiError, scanBatch } from "../services/api";
+import { appendLocalHistory, toLocalScanRecord } from "../services/historyStore";
 import type { BatchScanItem, ScanResponse, Verdict } from "../types/scan";
 
 const SAMPLE_BATCH = [
@@ -24,10 +27,53 @@ const SAMPLE_BATCH = [
   "https://portal.example.edu/student/account?id=4412",
 ].join("\n");
 
+const SAMPLE_EMAIL = `Subject: Urgent Action Required: Billing Suspension Notice
+
+Hello,
+
+We detected an unusual sign-in attempt on your payroll & billing profile. To avoid temporary suspension, confirm your session within 24 hours:
+
+Verify now: https://paypal.com.verify-account-billing.example-auth.net/login?next=https%3A%2F%2Fevil-auth.xyz%2Fconfirm
+
+If that link fails, use our backup verification gateway:
+http://accounts.google.com@192.168.42.18:8080/signin/verify
+
+For legitimate documentation, visit https://github.com/login or https://docs.python.org/3/library/urllib.parse.html before replying.
+
+Thank you,
+Account Security Desk`;
+
 type FilterMode = "all" | Verdict | "error";
+type InputMode = "lines" | "extract";
+
+function extractLinksFromText(rawText: string): string[] {
+  const matches: string[] = [];
+  const httpRegex = /https?:\/\/[^\s<>"{}|\\^`[\]]+/gi;
+  const wwwRegex = /(?:^|[\s(])(www\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?:\/[^\s<>"{}|\\^`[\]]*)?)/gi;
+
+  for (const m of rawText.matchAll(httpRegex)) {
+    matches.push(m[0]);
+  }
+  for (const m of rawText.matchAll(wwwRegex)) {
+    matches.push(`https://${m[1]}`);
+  }
+
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of matches) {
+    const trimmed = raw.replace(/[.,;:!?)'"]+$/, "");
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      cleaned.push(trimmed);
+    }
+  }
+  return cleaned;
+}
 
 export default function Batch() {
+  const [inputMode, setInputMode] = useState<InputMode>("lines");
   const [rawInput, setRawInput] = useState("");
+  const [emailInput, setEmailInput] = useState("");
   const [items, setItems] = useState<BatchScanItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,15 +82,18 @@ export default function Batch() {
   const [selected, setSelected] = useState<ScanResponse | null>(null);
   const [copiedDefanged, setCopiedDefanged] = useState(false);
 
-  async function handleRun(inputOverride?: string) {
-    const source = inputOverride ?? rawInput;
-    const urls = source
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
+  const extractedUrls = useMemo(
+    () => extractLinksFromText(emailInput),
+    [emailInput]
+  );
 
+  async function runUrls(urls: string[]) {
     if (urls.length === 0) {
-      setError("Paste at least one URL (one per line) to inspect.");
+      setError(
+        inputMode === "extract"
+          ? "No http(s) or www links were detected in the pasted text."
+          : "Paste at least one URL (one per line) to inspect."
+      );
       return;
     }
     if (urls.length > 20) {
@@ -58,6 +107,10 @@ export default function Batch() {
     try {
       const res = await scanBatch(urls);
       setItems(res.results);
+      const validRecords = res.results
+        .filter((item) => item.result)
+        .map((item) => toLocalScanRecord(item.result!));
+      appendLocalHistory(validRecords);
     } catch (e) {
       setError(
         e instanceof ApiError
@@ -69,13 +122,41 @@ export default function Batch() {
     }
   }
 
+  function handleRunLines(inputOverride?: string) {
+    const source = inputOverride ?? rawInput;
+    const urls = source
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    void runUrls(urls);
+  }
+
+  function handleRunExtracted(textOverride?: string) {
+    const urls =
+      textOverride !== undefined
+        ? extractLinksFromText(textOverride)
+        : extractedUrls;
+    void runUrls(urls.slice(0, 20));
+  }
+
   function handleLoadSample() {
-    setRawInput(SAMPLE_BATCH);
-    void handleRun(SAMPLE_BATCH);
+    if (inputMode === "extract") {
+      setEmailInput(SAMPLE_EMAIL);
+      handleRunExtracted(SAMPLE_EMAIL);
+    } else {
+      setRawInput(SAMPLE_BATCH);
+      handleRunLines(SAMPLE_BATCH);
+    }
   }
 
   const counts = useMemo(() => {
-    const c = { total: items.length, suspicious: 0, indeterminate: 0, legitimate: 0, error: 0 };
+    const c = {
+      total: items.length,
+      suspicious: 0,
+      indeterminate: 0,
+      legitimate: 0,
+      error: 0,
+    };
     for (const item of items) {
       if (item.error || !item.result) {
         c.error++;
@@ -99,13 +180,31 @@ export default function Batch() {
   }, [items, filter, search]);
 
   function exportCsv() {
-    const headers = ["url", "verdict", "phishing_probability", "registered_domain", "signals", "defanged_url", "error"];
+    const headers = [
+      "url",
+      "verdict",
+      "phishing_probability",
+      "registered_domain",
+      "signals",
+      "defanged_url",
+      "error",
+    ];
     const rows = items.map((item) => {
       if (!item.result) {
-        return [item.url, "error", "", "", "", "", item.error ?? "Invalid URL"];
+        return [
+          item.url,
+          "error",
+          "",
+          "",
+          "",
+          "",
+          item.error ?? "Invalid URL",
+        ];
       }
       const r = item.result;
-      const dom = r.parts.suffix ? `${r.parts.domain}.${r.parts.suffix}` : r.parts.domain;
+      const dom = r.parts.suffix
+        ? `${r.parts.domain}.${r.parts.suffix}`
+        : r.parts.domain;
       return [
         r.normalized_url,
         r.verdict,
@@ -148,21 +247,71 @@ export default function Batch() {
     }
   }
 
+  const lineCount = rawInput.split(/\r?\n/).filter((l) => l.trim()).length;
+
   return (
     <div className="space-y-8">
-      <div className="space-y-2">
-        <h1 className="text-3xl sm:text-4xl font-bold text-ink">
-          Batch URL Triage
-        </h1>
-        <p className="text-muted max-w-2xl">
-          Paste up to 20 links from an email, SMS log, or incident queue to rank risk and compare registered domains side by side.
-        </p>
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div className="space-y-2">
+          <h1 className="text-3xl sm:text-4xl font-bold text-ink">
+            Batch & Email Link Triage
+          </h1>
+          <p className="text-muted max-w-2xl">
+            Paste a list of links or drop in an entire suspicious email or SMS alert to automatically extract every URL and rank phishing risk side by side.
+          </p>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Batch input mode"
+          className="inline-flex items-center gap-1 p-1 bg-subtle border border-border rounded-lg shrink-0 self-start md:self-end"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={inputMode === "lines"}
+            onClick={() => {
+              setInputMode("lines");
+              setError(null);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              inputMode === "lines"
+                ? "bg-surface text-ink shadow-xs"
+                : "text-muted hover:text-ink"
+            }`}
+          >
+            <List size={13} aria-hidden="true" />
+            URL List
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={inputMode === "extract"}
+            onClick={() => {
+              setInputMode("extract");
+              setError(null);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              inputMode === "extract"
+                ? "bg-surface text-ink shadow-xs"
+                : "text-muted hover:text-ink"
+            }`}
+          >
+            <MailSearch size={13} aria-hidden="true" />
+            Extract from Email / Message
+          </button>
+        </div>
       </div>
 
       <div className="bg-surface border border-border rounded-lg p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <label htmlFor="batch-urls" className="text-sm font-semibold text-ink">
-            URLs to inspect (one per line, max 20)
+          <label
+            htmlFor={inputMode === "extract" ? "email-text" : "batch-urls"}
+            className="text-sm font-semibold text-ink"
+          >
+            {inputMode === "extract"
+              ? "Paste email body, SMS alert, or chat message"
+              : "URLs to inspect (one per line, max 20)"}
           </label>
           <button
             type="button"
@@ -170,31 +319,80 @@ export default function Batch() {
             onClick={handleLoadSample}
             className="text-xs font-semibold text-brand underline hover:text-brand-hover"
           >
-            Load sample 8-link queue
+            {inputMode === "extract"
+              ? "Load sample phishing email"
+              : "Load sample 8-link queue"}
           </button>
         </div>
 
-        <textarea
-          id="batch-urls"
-          rows={6}
-          value={rawInput}
-          onChange={(e) => setRawInput(e.target.value)}
-          placeholder={"https://example.com/login\nhttp://192.168.0.1/verify\nhttps://paypal.com.account-update.example.org"}
-          spellCheck={false}
-          className="w-full font-mono text-sm bg-canvas border border-border-strong rounded-lg p-4 text-ink placeholder:text-muted/60 focus:border-ink focus:outline-none"
-        />
+        {inputMode === "lines" ? (
+          <textarea
+            id="batch-urls"
+            rows={6}
+            value={rawInput}
+            onChange={(e) => setRawInput(e.target.value)}
+            placeholder={
+              "https://example.com/login\nhttp://192.168.0.1/verify\nhttps://paypal.com.account-update.example.org"
+            }
+            spellCheck={false}
+            className="w-full font-mono text-sm bg-canvas border border-border-strong rounded-lg p-4 text-ink placeholder:text-muted/60 focus:border-ink focus:outline-none"
+          />
+        ) : (
+          <div className="space-y-3">
+            <textarea
+              id="email-text"
+              rows={7}
+              value={emailInput}
+              onChange={(e) => setEmailInput(e.target.value)}
+              placeholder={
+                "Paste the raw email or SMS body here. PhishGuard will extract all http://, https://, and www. links safely without opening them."
+              }
+              spellCheck={false}
+              className="w-full text-sm bg-canvas border border-border-strong rounded-lg p-4 text-ink placeholder:text-muted/60 focus:border-ink focus:outline-none"
+            />
+            {extractedUrls.length > 0 && (
+              <div className="bg-subtle/70 border border-border rounded-md p-3 space-y-1.5">
+                <p className="text-xs font-semibold text-ink tabular-nums">
+                  {extractedUrls.length} unique link
+                  {extractedUrls.length === 1 ? "" : "s"} detected
+                  {extractedUrls.length > 20 ? " (first 20 will be scanned)" : ""}
+                </p>
+                <ul className="space-y-1 max-h-28 overflow-y-auto">
+                  {extractedUrls.slice(0, 20).map((u) => (
+                    <li
+                      key={u}
+                      className="font-mono text-xs text-muted truncate"
+                    >
+                      {u}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs text-muted font-mono tabular-nums">
-            {rawInput.split(/\r?\n/).filter((l) => l.trim()).length} / 20 URLs entered
+            {inputMode === "extract"
+              ? `${extractedUrls.length} unique links extracted`
+              : `${lineCount} / 20 URLs entered`}
           </span>
           <button
             type="button"
             disabled={loading}
-            onClick={() => void handleRun()}
+            onClick={() =>
+              inputMode === "extract"
+                ? handleRunExtracted()
+                : handleRunLines()
+            }
             className="bg-brand text-white font-medium text-sm rounded-lg px-5 py-2.5 hover:bg-brand-hover disabled:opacity-50"
           >
-            {loading ? "Inspecting batch…" : "Run Batch Inspection"}
+            {loading
+              ? "Inspecting links…"
+              : inputMode === "extract"
+                ? "Extract & Inspect Links"
+                : "Run Batch Inspection"}
           </button>
         </div>
 
@@ -249,7 +447,10 @@ export default function Batch() {
                   [
                     { id: "all", label: `All (${counts.total})` },
                     { id: "suspicious", label: `Suspicious (${counts.suspicious})` },
-                    { id: "indeterminate", label: `Indeterminate (${counts.indeterminate})` },
+                    {
+                      id: "indeterminate",
+                      label: `Indeterminate (${counts.indeterminate})`,
+                    },
                     { id: "legitimate", label: `Legitimate (${counts.legitimate})` },
                   ] as const
                 ).map((tab) => (
@@ -326,7 +527,10 @@ export default function Batch() {
                 <tbody className="divide-y divide-border">
                   {filtered.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-8 px-4 text-center text-muted">
+                      <td
+                        colSpan={5}
+                        className="py-8 px-4 text-center text-muted"
+                      >
                         No URLs match the current filter.
                       </td>
                     </tr>
@@ -335,7 +539,10 @@ export default function Batch() {
                       const r = item.result;
                       if (!r) {
                         return (
-                          <tr key={`${item.url}-${idx}`} className="hover:bg-subtle/40">
+                          <tr
+                            key={`${item.url}-${idx}`}
+                            className="hover:bg-subtle/40"
+                          >
                             <td className="py-3 px-4 font-mono text-xs break-all text-ink">
                               {item.url}
                             </td>
@@ -357,7 +564,8 @@ export default function Batch() {
                         ? `${r.parts.domain}.${r.parts.suffix}`
                         : r.parts.domain;
                       const pct = Math.round(r.phishing_probability * 100);
-                      const isSelected = selected?.normalized_url === r.normalized_url;
+                      const isSelected =
+                        selected?.normalized_url === r.normalized_url;
 
                       return (
                         <tr

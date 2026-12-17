@@ -1,15 +1,62 @@
 import {
   AlertTriangle,
+  ArrowUpRight,
   Check,
   CheckCircle2,
   Copy,
   Flag,
   HelpCircle,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { submitReport } from "../services/api";
 import type { ScanResponse, Verdict } from "../types/scan";
 import UrlAnatomy from "./UrlAnatomy";
+
+interface DecodedParam {
+  key: string;
+  value: string;
+  embeddedUrl: string | null;
+}
+
+function safeDecode(raw: string): string {
+  const spaced = raw.replace(/\+/g, " ");
+  try {
+    return decodeURIComponent(spaced);
+  } catch {
+    return spaced;
+  }
+}
+
+function extractEmbeddedUrl(value: string): string | null {
+  const directMatch = value.match(/https?:\/\/[^\s"'<>]+/i);
+  if (directMatch) return directMatch[0];
+  const trimmed = value.trim();
+  if (/^www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return null;
+}
+
+function parseQueryParams(rawQuery: string): DecodedParam[] {
+  const cleaned = rawQuery.startsWith("?") ? rawQuery.slice(1) : rawQuery;
+  if (!cleaned.trim()) return [];
+  return cleaned
+    .split("&")
+    .filter(Boolean)
+    .map((pair) => {
+      const eq = pair.indexOf("=");
+      const rawKey = eq >= 0 ? pair.slice(0, eq) : pair;
+      const rawVal = eq >= 0 ? pair.slice(eq + 1) : "";
+      const key = safeDecode(rawKey);
+      const value = safeDecode(rawVal);
+      return {
+        key,
+        value,
+        embeddedUrl: extractEmbeddedUrl(value),
+      };
+    });
+}
 
 const VERDICT_META: Record<
   Verdict,
@@ -73,7 +120,13 @@ const FEATURE_LABELS: Array<{
   { key: "has_port", label: "Explicit port (1/0)" },
 ];
 
-export default function ResultCard({ result }: { result: ScanResponse }) {
+export default function ResultCard({
+  result,
+  onInspectUrl,
+}: {
+  result: ScanResponse;
+  onInspectUrl?: (url: string) => void;
+}) {
   const [copied, setCopied] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState("Looks misclassified");
@@ -87,6 +140,13 @@ export default function ResultCard({ result }: { result: ScanResponse }) {
     1,
     ...result.contributions.map((c) => Math.abs(c.contribution))
   );
+  const decodedParams = useMemo(
+    () => parseQueryParams(result.parts.query),
+    [result.parts.query]
+  );
+  const embeddedTargetsCount = decodedParams.filter(
+    (p) => p.embeddedUrl
+  ).length;
 
   async function handleCopyDefanged() {
     try {
@@ -283,6 +343,67 @@ export default function ResultCard({ result }: { result: ScanResponse }) {
         <div className="border-t border-border pt-6">
           <UrlAnatomy parts={result.parts} />
         </div>
+
+        {decodedParams.length > 0 && (
+          <div className="border-t border-border pt-5 space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-sm font-semibold text-ink">
+                Decoded Query Parameters
+              </h3>
+              <span className="text-xs text-muted tabular-nums">
+                {decodedParams.length} parameter
+                {decodedParams.length === 1 ? "" : "s"}
+                {embeddedTargetsCount > 0
+                  ? ` · ${embeddedTargetsCount} embedded redirect target`
+                  : ""}
+              </span>
+            </div>
+
+            <div className="border border-border rounded-md overflow-hidden divide-y divide-border bg-subtle/40">
+              {decodedParams.map((param, idx) => (
+                <div
+                  key={`${param.key}-${idx}`}
+                  className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1 flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-3">
+                    <span className="font-mono font-semibold text-ink shrink-0">
+                      {param.key}
+                    </span>
+                    <span className="font-mono text-muted break-all">
+                      {param.value || "(empty)"}
+                    </span>
+                  </div>
+
+                  {param.embeddedUrl && (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-caution font-medium">
+                        Embedded redirect
+                      </span>
+                      {onInspectUrl ? (
+                        <button
+                          type="button"
+                          onClick={() => onInspectUrl(param.embeddedUrl!)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-brand-tint hover:bg-brand hover:text-white text-brand rounded transition-colors whitespace-nowrap"
+                        >
+                          Inspect target
+                          <ArrowUpRight size={12} aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <Link
+                          to={`/?url=${encodeURIComponent(param.embeddedUrl)}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-brand-tint hover:bg-brand hover:text-white text-brand rounded transition-colors whitespace-nowrap"
+                        >
+                          Inspect target
+                          <ArrowUpRight size={12} aria-hidden="true" />
+                        </Link>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Two-Column Detailed Breakdown */}

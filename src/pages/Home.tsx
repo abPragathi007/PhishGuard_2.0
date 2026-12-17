@@ -1,18 +1,23 @@
-import { ArrowRight, ShieldCheck, SlidersHorizontal } from "lucide-react";
+import {
+  ArrowLeftRight,
+  ArrowRight,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import ResultCard from "../components/ResultCard";
+import UrlCompare from "../components/UrlCompare";
 import UrlForm from "../components/UrlForm";
 import UrlMutator from "../components/UrlMutator";
 import { ApiError, getHealth, scanUrl } from "../services/api";
 import {
-  supabase,
-  supabaseConfigured,
-  type ScanRecord,
-} from "../services/supabase";
+  appendLocalHistory,
+  toLocalScanRecord,
+} from "../services/historyStore";
+import { supabase, supabaseConfigured } from "../services/supabase";
 import type { ScanResponse } from "../types/scan";
-
-const LOCAL_HISTORY_KEY = "phishguard_scan_history";
 
 const SAMPLE_URLS = [
   {
@@ -29,28 +34,13 @@ const SAMPLE_URLS = [
   },
   {
     label: "Ambiguous Redirect",
-    url: "https://mail-support-portal.example.org/account/update?session=94821",
+    url: "https://mail-support-portal.example.org/account/update?next=https%3A%2F%2Fevil-login.xyz%2Fauth",
   },
 ];
 
-function saveLocalHistory(record: ScanRecord) {
-  const raw = localStorage.getItem(LOCAL_HISTORY_KEY);
-  let history: ScanRecord[] = [];
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) history = parsed;
-    } catch {
-      history = [];
-    }
-  }
-  history.unshift(record);
-  if (history.length > 200) history = history.slice(0, 200);
-  localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(history));
-}
-
 export default function Home() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const [mode, setMode] = useState<"single" | "compare">("single");
   const [inputValue, setInputValue] = useState("");
   const [originalUrl, setOriginalUrl] = useState("");
   const [result, setResult] = useState<ScanResponse | null>(null);
@@ -68,6 +58,7 @@ export default function Home() {
   async function runScan(urlToScan: string, isMutation = false) {
     const trimmed = urlToScan.trim();
     if (!trimmed) return;
+    setMode("single");
     setInputValue(trimmed);
     if (!isMutation) {
       setOriginalUrl(trimmed);
@@ -78,15 +69,8 @@ export default function Home() {
       const scan = await scanUrl(trimmed);
       setResult(scan);
 
-      const record: ScanRecord = {
-        url: scan.url,
-        normalized_url: scan.normalized_url,
-        verdict: scan.verdict,
-        phishing_probability: scan.phishing_probability,
-        model_version: scan.model_version,
-        created_at: new Date().toISOString(),
-      };
-      saveLocalHistory(record);
+      const record = toLocalScanRecord(scan);
+      appendLocalHistory([record]);
 
       if (supabaseConfigured && supabase) {
         let session = (await supabase.auth.getSession()).data.session;
@@ -139,13 +123,50 @@ export default function Home() {
 
   return (
     <div className="space-y-8">
-      <div className="space-y-3">
-        <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-ink max-w-3xl leading-[1.15]">
-          Inspect any link safely before you click it.
-        </h1>
-        <p className="text-base sm:text-lg text-muted max-w-2xl">
-          PhishGuard dissects a URL's structure, isolates the true registered domain, and estimates phishing risk using 17 lexical signals—without ever opening the page.
-        </p>
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div className="space-y-3">
+          <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-ink max-w-3xl leading-[1.15]">
+            Inspect any link safely before you click it.
+          </h1>
+          <p className="text-base sm:text-lg text-muted max-w-2xl">
+            PhishGuard dissects a URL's structure, isolates the true registered domain, and estimates phishing risk using 17 lexical signals—without ever opening the page.
+          </p>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Scanner mode"
+          className="inline-flex items-center gap-1 p-1 bg-subtle border border-border rounded-lg shrink-0 self-start md:self-end"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "single"}
+            onClick={() => setMode("single")}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              mode === "single"
+                ? "bg-surface text-ink shadow-xs"
+                : "text-muted hover:text-ink"
+            }`}
+          >
+            <Search size={13} aria-hidden="true" />
+            Single Inspection
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "compare"}
+            onClick={() => setMode("compare")}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              mode === "compare"
+                ? "bg-surface text-ink shadow-xs"
+                : "text-muted hover:text-ink"
+            }`}
+          >
+            <ArrowLeftRight size={13} aria-hidden="true" />
+            Compare Two Links
+          </button>
+        </div>
       </div>
 
       {modelReady === false && (
@@ -157,111 +178,126 @@ export default function Home() {
         </div>
       )}
 
-      <div className="bg-surface border border-border rounded-lg p-5 sm:p-6 space-y-4">
-        <UrlForm
-          value={inputValue}
-          onChange={setInputValue}
-          onSubmit={(val) => void runScan(val)}
-          loading={loading}
-        />
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-muted mr-1">Try a sample:</span>
-            {SAMPLE_URLS.map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                disabled={loading}
-                onClick={() => void runScan(item.url)}
-                className="px-2.5 py-1.5 text-xs font-medium bg-brand-tint hover:bg-brand hover:text-white text-brand border border-border rounded-md transition-colors whitespace-nowrap"
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-
-          {result && (
-            <button
-              type="button"
-              onClick={() => setShowMutator((prev) => !prev)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                showMutator
-                  ? "bg-brand text-white border-brand"
-                  : "bg-surface text-brand border-border-strong hover:bg-brand-tint"
-              }`}
-            >
-              <SlidersHorizontal size={13} aria-hidden="true" />
-              {showMutator ? "Hide Sandbox Mutator" : "Open Sandbox Mutator"}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {error && (
-        <div
-          role="alert"
-          className="bg-danger-bg border border-danger/30 rounded-lg px-4 py-3 text-sm text-danger font-medium"
-        >
-          {error}
-        </div>
-      )}
-
-      {showMutator && result && (
-        <UrlMutator
-          currentUrl={result.normalized_url}
-          originalUrl={originalUrl || result.normalized_url}
-          onApply={(nextUrl) => void runScan(nextUrl, true)}
-          loading={loading}
-        />
-      )}
-
-      {result ? (
-        <ResultCard result={result} />
+      {mode === "compare" ? (
+        <UrlCompare onInspectUrl={(url) => void runScan(url)} />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-2">
-          <div className="bg-surface border border-border rounded-lg p-6 space-y-2">
-            <h2 className="text-base font-semibold text-ink">
-              <span className="text-brand font-mono mr-1.5">01.</span>Isolate the Real Domain
-            </h2>
-            <p className="text-sm text-muted leading-relaxed">
-              Interactive anatomy separates deceptive subdomains and paths from the registered domain that actually owns the destination server.
-            </p>
-          </div>
-          <div className="bg-surface border border-border rounded-lg p-6 space-y-2">
-            <h2 className="text-base font-semibold text-ink">
-              <span className="text-brand font-mono mr-1.5">02.</span>Inspect 17 Lexical Signals
-            </h2>
-            <p className="text-sm text-muted leading-relaxed">
-              Measures character entropy, IP hosts, @ masking, Punycode lookalikes, and sensitive keywords with a full log-odds score breakdown.
-            </p>
-          </div>
-          <div className="bg-surface border border-border rounded-lg p-6 space-y-3">
-            <div className="flex items-center gap-2">
-              <ShieldCheck size={16} className="text-ok" aria-hidden="true" />
-              <h2 className="text-base font-semibold text-ink">
-                <span className="text-brand font-mono mr-1.5">03.</span>Zero-Fetch Safety
-              </h2>
+        <>
+          <div className="bg-surface border border-border rounded-lg p-5 sm:p-6 space-y-4">
+            <UrlForm
+              value={inputValue}
+              onChange={setInputValue}
+              onSubmit={(val) => void runScan(val)}
+              loading={loading}
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted mr-1">Try a sample:</span>
+                {SAMPLE_URLS.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void runScan(item.url)}
+                    className="px-2.5 py-1.5 text-xs font-medium bg-brand-tint hover:bg-brand hover:text-white text-brand border border-border rounded-md transition-colors whitespace-nowrap"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              {result && (
+                <button
+                  type="button"
+                  onClick={() => setShowMutator((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                    showMutator
+                      ? "bg-brand text-white border-brand"
+                      : "bg-surface text-brand border-border-strong hover:bg-brand-tint"
+                  }`}
+                >
+                  <SlidersHorizontal size={13} aria-hidden="true" />
+                  {showMutator ? "Hide Sandbox Mutator" : "Open Sandbox Mutator"}
+                </button>
+              )}
             </div>
-            <p className="text-sm text-muted leading-relaxed">
-              Links are never fetched, resolved, or opened. Practice spotting real tricks safely or triage multiple links at once.
-            </p>
-            <div className="flex flex-wrap gap-4 pt-1 text-xs font-semibold">
-              <Link
-                to="/batch"
-                className="inline-flex items-center gap-1 text-brand hover:underline"
-              >
-                Batch Check <ArrowRight size={12} aria-hidden="true" />
-              </Link>
-              <Link
-                to="/lab"
-                className="inline-flex items-center gap-1 text-brand hover:underline"
-              >
-                Training Lab <ArrowRight size={12} aria-hidden="true" />
-              </Link>
-            </div>
           </div>
-        </div>
+
+          {error && (
+            <div
+              role="alert"
+              className="bg-danger-bg border border-danger/30 rounded-lg px-4 py-3 text-sm text-danger font-medium"
+            >
+              {error}
+            </div>
+          )}
+
+          {showMutator && result && (
+            <UrlMutator
+              currentUrl={result.normalized_url}
+              originalUrl={originalUrl || result.normalized_url}
+              onApply={(nextUrl) => void runScan(nextUrl, true)}
+              loading={loading}
+            />
+          )}
+
+          {result ? (
+            <ResultCard
+              result={result}
+              onInspectUrl={(embedded) => void runScan(embedded)}
+            />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-2">
+              <div className="bg-surface border border-border rounded-lg p-6 space-y-2">
+                <h2 className="text-base font-semibold text-ink">
+                  <span className="text-brand font-mono mr-1.5">01.</span>Isolate the Real Domain
+                </h2>
+                <p className="text-sm text-muted leading-relaxed">
+                  Interactive anatomy separates deceptive subdomains and paths from the registered domain that actually owns the destination server.
+                </p>
+              </div>
+              <div className="bg-surface border border-border rounded-lg p-6 space-y-2">
+                <h2 className="text-base font-semibold text-ink">
+                  <span className="text-brand font-mono mr-1.5">02.</span>Inspect 17 Lexical Signals
+                </h2>
+                <p className="text-sm text-muted leading-relaxed">
+                  Measures character entropy, IP hosts, @ masking, Punycode lookalikes, and sensitive keywords with a full log-odds score breakdown.
+                </p>
+              </div>
+              <div className="bg-surface border border-border rounded-lg p-6 space-y-3">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck size={16} className="text-ok" aria-hidden="true" />
+                  <h2 className="text-base font-semibold text-ink">
+                    <span className="text-brand font-mono mr-1.5">03.</span>Zero-Fetch Safety
+                  </h2>
+                </div>
+                <p className="text-sm text-muted leading-relaxed">
+                  Links are never fetched, resolved, or opened. Practice spotting real tricks safely or triage multiple links at once.
+                </p>
+                <div className="flex flex-wrap gap-4 pt-1 text-xs font-semibold">
+                  <Link
+                    to="/dashboard"
+                    className="inline-flex items-center gap-1 text-brand hover:underline"
+                  >
+                    Dashboard <ArrowRight size={12} aria-hidden="true" />
+                  </Link>
+                  <Link
+                    to="/batch"
+                    className="inline-flex items-center gap-1 text-brand hover:underline"
+                  >
+                    Batch & Email <ArrowRight size={12} aria-hidden="true" />
+                  </Link>
+                  <Link
+                    to="/lab"
+                    className="inline-flex items-center gap-1 text-brand hover:underline"
+                  >
+                    Training Lab <ArrowRight size={12} aria-hidden="true" />
+                  </Link>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
