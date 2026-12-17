@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #F2F5FA;
+  --color-surface: #FFFFFF;
+  --color-subtle: #E8EEF7;
+  --color-header: #0D203C;
+  --color-ink: #0E2240;
+  --color-muted: #475A78;
+  --color-brand: #163A70;
+  --color-brand-hover: #1E4D94;
+  --color-brand-tint: #EFF4FB;
+  --color-gold: #D4A64A;
+  --color-border: #D5DFEE;
+  --color-border-strong: #B7C6DE;
+  --color-ok: #116944;
+  --color-ok-bg: #ECFDF5;
+  --color-caution: #9A5B0A;
+  --color-caution-bg: #FFFBEB;
+  --color-danger: #A82026;
+  --color-danger-bg: #FEF2F2;
+  --color-unknown: #475A78;
+
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+body {
+  background-color: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1, h2, h3, h4 {
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid #163A70;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

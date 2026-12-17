@@ -1,0 +1,6 @@
+{
+  "name": "PhishGuard",
+  "description": "Check a link before you click it — SSRF-safe lexical phishing URL analyzer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
