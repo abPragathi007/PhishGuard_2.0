@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { reopenEntryGate } from "../components/EntryGate";
 import { getReports } from "../services/api";
 import {
   extractDomainFromUrl,
@@ -352,6 +353,14 @@ export default function Profile() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={reopenEntryGate}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-border rounded-md bg-surface hover:bg-subtle text-ink whitespace-nowrap"
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+            Entry Questions
+          </button>
           <button
             type="button"
             onClick={exportUserData}
